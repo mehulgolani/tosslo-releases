@@ -50,14 +50,14 @@ jobs:
           check "$FILES" upload ".*'arm64-v8a' 'armeabi-v7a'"
           line android "$FILES" > files.txt
           for C in arm64-v8a armeabi-v7a; do
-            [ -d "upload/$C" ] || continue
             check "tosslo-v$V-$C.apk" "upload/$C" "'$C'$"
             line "android-$C" "tosslo-v$V-$C.apk" >> files.txt
             FILES="$FILES tosslo-v$V-$C.apk"
           done
           # computer <kind> <file> <the program inside> : unpacks it, and looks for the same things as in an APK.
           computer() {
-            [ -d "upload/$1" ] || return 0
+            # Every release is for Android, Windows and Mac.
+            [ -d "upload/$1" ] || { echo "The file for $1 is missing"; return 1; }
             cat "upload/$1"/part.* > "$2"
             echo "$(cat "upload/$1/sha256")  $2" | sha256sum -c -
             7z x -y -o"open-$1" "$2" > /dev/null || [ "$1" = mac ] # A dmg holds a link to Applications, which 7z does not follow.
