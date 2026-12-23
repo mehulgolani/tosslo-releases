@@ -1,0 +1,64 @@
+# Publishes a Tosslo APK as a release. Runs only when a branch named publish/<version> is pushed.
+name: Publish Tosslo
+on:
+  push:
+    branches: ["publish/**"]
+permissions:
+  contents: write
+concurrency: publish
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEY: 0bbbb7f68a41a817b6056d1a96afdf21b9a3fdbbfa8cd79e4c555957bbeefd0f
+    steps:
+      - uses: actions/checkout@v6
+      - name: Join and check the APK
+        run: |
+          set -euo pipefail
+          V=$(cat upload/version)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          APK="tosslo-v$V.apk"
+          cat upload/part.* > "$APK"
+          echo "$(cat upload/sha256)  $APK" | sha256sum -c -
+          T=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          # Phones take an update only when it is signed with the same key as the Tosslo they have.
+          "$T/apksigner" verify --print-certs "$APK" > cert.txt
+          grep -q "SHA-256 digest: $KEY" cert.txt
+          "$T/aapt" dump badging "$APK" > info.txt
+          grep -q "^package: name='app.tosslo' .*versionName='$V'" info.txt
+          grep -q "^native-code: .*'arm64-v8a' 'armeabi-v7a'" info.txt
+          B=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" info.txt)
+          # A test build looks for updates on a computer instead of here. It must never get out.
+          "$T/aapt" dump xmltree "$APK" AndroidManifest.xml > manifest.txt
+          grep -q "usesCleartextTraffic.*(type 0x12)0x0$" manifest.txt
+          unzip -p "$APK" lib/arm64-v8a/libapp.so > code.bin
+          grep -aq "https://github.com/$GH_REPO/releases" code.bin
+          # It must come after the version that is out now.
+          SAID=$(curl -sSL -o old.json -w '%{http_code}' "https://github.com/$GH_REPO/releases/latest/download/latest.json")
+          if [ "$SAID" = 200 ]; then
+            O=$(jq -r .version old.json)
+            echo "Out now: $O"
+            [ "$B" -gt "$(jq .build old.json)" ]
+            [ "$O" != "$V" ]
+            [ "$(printf '%s\n' "$O" "$V" | sort -V | tail -1)" = "$V" ]
+          else
+            [ "$SAID" = 404 ] # Nothing is out yet.
+          fi
+          # The note that Tosslo itself reads.
+          jq -n --arg v "$V" --argjson b "$B" --rawfile n upload/notes.md --arg f "$APK" --argjson s "$(stat -c %s "$APK")" --arg h "$(cat upload/sha256)" \
+            '{version: $v, build: $b, notes: $n, files: {android: {name: $f, size: $s, sha256: $h}}}' > latest.json
+          cat latest.json
+          echo "V=$V" >> "$GITHUB_ENV"
+      - name: Publish
+        run: |
+          set -euo pipefail
+          if [ -e upload/test ]; then echo "Test only, nothing published"; exit 0; fi
+          gh release create "v$V" "tosslo-v$V.apk" latest.json --draft --target main --title "Tosslo $V" --notes-file upload/notes.md
+          gh release edit "v$V" --draft=false --latest
+      - name: Remove the upload branch
+        if: always()
+        run: git push origin --delete "$GITHUB_REF_NAME"
