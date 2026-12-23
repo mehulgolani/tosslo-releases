@@ -1,4 +1,4 @@
-# Publishes the Tosslo APKs as a release: one for every phone, and a smaller one for each kind of chip. Runs only when a branch named publish/<version> is pushed.
+# Publishes Tosslo as a release: one APK for every phone, a smaller one for each kind of chip, and the files for Windows and Mac. Runs only when a branch named publish/<version> is pushed.
 name: Publish Tosslo
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
       KEY: 0bbbb7f68a41a817b6056d1a96afdf21b9a3fdbbfa8cd79e4c555957bbeefd0f
     steps:
       - uses: actions/checkout@v6
-      - name: Join and check the APKs
+      - name: Join and check the files
         run: |
           set -euo pipefail
           V=$(cat upload/version)
@@ -45,16 +45,32 @@ jobs:
           }
           # One line of the note that Tosslo itself reads.
           line() { jq -n --arg k "$1" --arg f "$2" --argjson s "$(stat -c %s "$2")" --arg h "$(sha256sum "$2" | cut -d' ' -f1)" '{($k): {name: $f, size: $s, sha256: $h}}'; }
-          APKS="tosslo-v$V.apk"
+          FILES="tosslo-v$V.apk"
           # The one for every phone. Tosslo 1.0 and older know only this one.
-          check "$APKS" upload ".*'arm64-v8a' 'armeabi-v7a'"
-          line android "$APKS" > files.txt
+          check "$FILES" upload ".*'arm64-v8a' 'armeabi-v7a'"
+          line android "$FILES" > files.txt
           for C in arm64-v8a armeabi-v7a; do
             [ -d "upload/$C" ] || continue
             check "tosslo-v$V-$C.apk" "upload/$C" "'$C'$"
             line "android-$C" "tosslo-v$V-$C.apk" >> files.txt
-            APKS="$APKS tosslo-v$V-$C.apk"
+            FILES="$FILES tosslo-v$V-$C.apk"
           done
+          # computer <kind> <file> <the program inside> : unpacks it, and looks for the same things as in an APK.
+          computer() {
+            [ -d "upload/$1" ] || return 0
+            cat "upload/$1"/part.* > "$2"
+            echo "$(cat "upload/$1/sha256")  $2" | sha256sum -c -
+            7z x -y -o"open-$1" "$2" > /dev/null || [ "$1" = mac ] # A dmg holds a link to Applications, which 7z does not follow.
+            local code; code=$(find "open-$1" -type f -path "$3" | head -1)
+            [ -n "$code" ]
+            grep -aq "https://github.com/$GH_REPO/releases" "$code"
+            # Tosslo's own number, as the app update screen compares it.
+            grep -aqF "$V" "$code"
+            line "$1" "$2" >> files.txt
+            FILES="$FILES $2"
+          }
+          computer windows "Tosslo-Setup-$V.exe" '*/data/app.so'
+          computer mac "Tosslo-$V.dmg" '*/App.framework/Versions/A/App'
           # It must come after the version that is out now.
           SAID=$(curl -sSL -o old.json -w '%{http_code}' "https://github.com/$GH_REPO/releases/latest/download/latest.json")
           if [ "$SAID" = 200 ]; then
@@ -69,12 +85,12 @@ jobs:
           jq -n --arg v "$V" --argjson b "$B" --rawfile n upload/notes.md --slurpfile f files.txt '{version: $v, build: $b, notes: $n, files: ($f | add)}' > latest.json
           cat latest.json
           echo "V=$V" >> "$GITHUB_ENV"
-          echo "APKS=$APKS" >> "$GITHUB_ENV"
+          echo "FILES=$FILES" >> "$GITHUB_ENV"
       - name: Publish
         run: |
           set -euo pipefail
           if [ -e upload/test ]; then echo "Test only, nothing published"; exit 0; fi
-          gh release create "v$V" $APKS latest.json --draft --target main --title "Tosslo $V" --notes-file upload/notes.md
+          gh release create "v$V" $FILES latest.json --draft --target main --title "Tosslo $V" --notes-file upload/notes.md
           gh release edit "v$V" --draft=false --latest
       - name: Remove the upload branch
         if: always()
